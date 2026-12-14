@@ -1,0 +1,209 @@
+import flet as ft
+from flet_just_audio import JustAudio, AudioSourceType
+import json
+import os
+
+# -------------------------- 配置常量 --------------------------
+APP_NAME = "PulseTune"
+VERSION = "v1.1.0"
+# 内置示例电台
+DEFAULT_RADIOS = [
+    {"name": "Radio Paradise Main", "url": "https://stream.radioparadise.com/flacm"},
+    {"name": "SomaFM Groove Salad", "url": "https://ice1.somafm.com/groovesalad-128-mp3"}
+]
+
+# 多语言文本
+LANG_DATA = {
+    "zh": {
+        "app_title": "PulseTune 音乐电台",
+        "play": "播放",
+        "pause": "暂停",
+        "add_radio": "添加电台流地址",
+        "input_url": "输入电台URL",
+        "import_local": "导入本地音频文件",
+        "settings": "设置",
+        "speech_switch": "语音播报开关",
+        "clear_all": "清空全部列表",
+        "hint_url": "例如 https://xxx.stream.mp3",
+        "radio_list": "电台列表",
+        "local_list": "本地音乐",
+        "uninstall_note": "所有数据保存在应用私有目录，卸载即全部清除",
+        "build_tip": "本项目需自行编译，无预编译APK"
+    },
+    "en": {
+        "app_title": "PulseTune Music & Radio",
+        "play": "Play",
+        "pause": "Pause",
+        "add_radio": "Add Radio Stream URL",
+        "input_url": "Radio URL",
+        "import_local": "Import Local Audio File",
+        "settings": "Settings",
+        "speech_switch": "Speech Announcement",
+        "clear_all": "Clear All List",
+        "hint_url": "e.g. https://xxx.stream.mp3",
+        "radio_list": "Radio List",
+        "local_list": "Local Music",
+        "uninstall_note": "All data in app private storage, wiped on uninstall",
+        "build_tip": "Compile from source, no pre‑built APK"
+    }
+}
+
+
+class PulseTuneApp:
+    def __init__(self, page: ft.Page):
+        self.page = page
+        self.page.title = APP_NAME
+        self.page.theme_mode = ft.ThemeMode.DARK
+        self.current_lang = "zh"
+        self.audio = JustAudio()
+        self.radio_items = DEFAULT_RADIOS.copy()
+        self.local_audio_items = []
+        self.speech_enabled = False
+
+        # UI控件
+        self.txt_url = ft.TextField(hint_text=LANG_DATA[self.current_lang]["hint_url"], expand=True)
+        self.radio_list_view = ft.ListView(expand=True, spacing=6)
+        self.local_list_view = ft.ListView(expand=True, spacing=6)
+        self.speech_toggle = ft.Switch(value=False, on_change=self.on_speech_toggle)
+
+        # 侧边设置面板（隐藏式）
+        self.settings_panel = ft.NavigationDrawer(
+            controls=[
+                ft.Container(height=12),
+                ft.Text(LANG_DATA[self.current_lang]["settings"], size=18, weight=ft.FontWeight.BOLD),
+                ft.Divider(),
+                ft.Row([ft.Text(LANG_DATA[self.current_lang]["speech_switch"]), self.speech_toggle]),
+                ft.ElevatedButton(LANG_DATA[self.current_lang]["clear_all"], on_click=self.clear_all),
+                ft.Divider(),
+                ft.Text(LANG_DATA[self.current_lang]["uninstall_note"], size=11, color=ft.colors.GREY_400),
+            ]
+        )
+
+        # 右上角语言切换 小地球按钮
+        self.lang_button = ft.IconButton(
+            icon=ft.icons.LANGUAGE,
+            tooltip="中 / EN",
+            on_click=self.switch_language
+        )
+
+        self.build_ui()
+        self.render_radio_list()
+
+    def get_text(self, key):
+        return LANG_DATA[self.current_lang][key]
+
+    def switch_language(self, e):
+        if self.current_lang == "zh":
+            self.current_lang = "en"
+        else:
+            self.current_lang = "zh"
+        self.refresh_lang_ui()
+
+    def refresh_lang_ui(self):
+        self.page.title = self.get_text("app_title")
+        self.txt_url.hint_text = self.get_text("hint_url")
+        self.settings_panel.controls[1].value = self.get_text("settings")
+        self.settings_panel.controls[3].controls[0].value = self.get_text("speech_switch")
+        self.settings_panel.controls[4].text = self.get_text("clear_all")
+        self.settings_panel.controls[6].value = self.get_text("uninstall_note")
+        self.render_radio_list()
+        self.page.update()
+
+    def on_speech_toggle(self, e):
+        self.speech_enabled = e.control.value
+
+    def build_ui(self):
+        self.page.add(
+            ft.Stack([
+                ft.Column([
+                    ft.Row([
+                        ft.Text(APP_NAME, size=22, weight=ft.FontWeight.BOLD, expand=True),
+                        self.lang_button,
+                        ft.IconButton(icon=ft.icons.SETTINGS, on_click=lambda e: self.page.open(self.settings_panel))
+                    ]),
+                    ft.Divider(),
+                    ft.Tabs(
+                        selected_index=0,
+                        tabs=[
+                            ft.Tab(text=self.get_text("radio_list"), content=self.radio_list_view),
+                            ft.Tab(text=self.get_text("local_list"), content=self.local_list_view)
+                        ],
+                        expand=True
+                    ),
+                    ft.Row([
+                        self.txt_url,
+                        ft.ElevatedButton(text="+", on_click=self.add_radio)
+                    ]),
+                    ft.ElevatedButton(
+                        self.get_text("import_local"),
+                        expand=True,
+                        on_click=self.pick_local_audio
+                    )
+                ], expand=True)
+            ], expand=True)
+        )
+
+    def render_radio_list(self):
+        self.radio_list_view.controls.clear()
+        for item in self.radio_items:
+            self.radio_list_view.controls.append(
+                ft.ListTile(
+                    title=ft.Text(item["name"]),
+                    subtitle=ft.Text(item["url"], size=10, color=ft.colors.GREY),
+                    on_click=lambda e, u=item["url"], n=item["name"]: self.play_stream(u, n)
+                )
+            )
+        self.page.update()
+
+    def add_radio(self, e):
+        url = self.txt_url.value.strip()
+        if not url:
+            return
+        self.radio_items.append({"name": url, "url": url})
+        self.txt_url.value = ""
+        self.render_radio_list()
+
+    async def pick_local_audio(self, e):
+        file_picker = ft.FilePicker(on_result=self.local_file_selected)
+        self.page.overlay.append(file_picker)
+        self.page.update()
+        await file_picker.pick_files(allow_multiple=False, allowed_extensions=["mp3", "m4a", "flac", "wav", "ogg", "aac"])
+
+    def local_file_selected(self, e: ft.FilePickerResultEvent):
+        if not e.files:
+            return
+        f = e.files[0]
+        self.local_audio_items.append({"name": f.name, "path": f.path})
+        self.local_list_view.controls.append(
+            ft.ListTile(
+                title=ft.Text(f.name),
+                on_click=lambda ev, p=f.path, n=f.name: self.play_local_file(p, n)
+            )
+        )
+        self.page.update()
+
+    def play_stream(self, url, name):
+        self.audio.stop()
+        self.audio.set_source(AudioSourceType.URL, url)
+        self.audio.play()
+
+    def play_local_file(self, filepath, name):
+        self.audio.stop()
+        self.audio.set_source(AudioSourceType.FILE, filepath)
+        self.audio.play()
+
+    def clear_all(self, e):
+        self.radio_items = DEFAULT_RADIOS.copy()
+        self.local_audio_items.clear()
+        self.render_radio_list()
+        self.local_list_view.controls.clear()
+        self.audio.stop()
+        self.page.update()
+
+
+def main(page: ft.Page):
+    PulseTuneApp(page)
+
+
+if __name__ == "__main__":
+    ft.app(target=main)
